@@ -1,0 +1,134 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function userRole() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'member';
+    }
+
+    function isResponder() {
+      return userRole() in ['responder', 'ngo', 'admin'];
+    }
+
+    function hasVerifiedEmailClaim() {
+      return isSignedIn() && 'email' in request.auth.token && request.auth.token.email is string;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Enforces one signup / user profile per unique email address.
+    match /emails/{emailKey} {
+      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid);
+      allow list: if false;
+      allow create: if hasVerifiedEmailClaim()
+        && emailKey == authEmail()
+        && !exists(/databases/$(database)/documents/emails/$(emailKey))
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == emailKey;
+      allow update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId)
+        && hasVerifiedEmailClaim()
+        && request.resource.data.email == authEmail()
+        && request.resource.data.verifiedNgo == false
+        && request.resource.data.role in ['member', 'responder']
+        && getAfter(/databases/$(database)/documents/emails/$(authEmail())).data.uid == userId;
+      allow update: if isOwner(userId)
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.verifiedNgo == resource.data.verifiedNgo
+        && request.resource.data.role in ['member', 'responder'];
+    }
+
+    match /posts/{postId} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.caption is string
+        && request.resource.data.caption.size() > 0
+        && request.resource.data.caption.size() <= 2000;
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy', 'likes'])
+      );
+      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if true;
+        allow create: if isSignedIn()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1000;
+        allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+      }
+    }
+
+    match /cases/{caseId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'Reported';
+      allow update: if isSignedIn() && (
+        resource.data.reporterId == request.auth.uid
+        || isResponder()
+      );
+      allow delete: if isSignedIn() && resource.data.reporterId == request.auth.uid;
+    }
+
+    match /adoptions/{listingId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /adoptionRequests/{requestId} {
+      allow read: if isSignedIn() && (
+        resource.data.applicantId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isSignedIn() && request.resource.data.applicantId == request.auth.uid;
+    }
+
+    match /careEvents/{eventId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.organizerId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.organizerId == request.auth.uid
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants'])
+      );
+      allow delete: if isSignedIn() && resource.data.organizerId == request.auth.uid;
+    }
+
+    match /directory/{placeId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /stories/{storyId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isSignedIn();
+      allow update: if isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']);
+    }
+  }
+}
